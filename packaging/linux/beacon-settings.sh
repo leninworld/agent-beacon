@@ -25,13 +25,15 @@ BEACON_SETTINGS_KEYS='BEACON_ENDPOINT_HARNESSES BEACON_OTLP_GRPC_PORT BEACON_OTL
 BEACON_COLLECTOR BEACON_NO_START BEACON_SERVICE BEACON_LOG_ACCESS BEACON_LOG_READERS
 BEACON_DASHBOARD BEACON_SESSION_SYNC
 BEACON_SPLUNK_HEC_ENDPOINT BEACON_SPLUNK_HEC_TOKEN BEACON_SPLUNK_INDEX BEACON_SPLUNK_SOURCE
-BEACON_SPLUNK_SOURCETYPE BEACON_SPLUNK_INSECURE_SKIP_VERIFY BEACON_SPLUNK_CA_FILE'
+BEACON_SPLUNK_SOURCETYPE BEACON_SPLUNK_INSECURE_SKIP_VERIFY BEACON_SPLUNK_CA_FILE
+BEACON_FALCON_HEC_ENDPOINT BEACON_FALCON_HEC_TOKEN BEACON_FALCON_INDEX BEACON_FALCON_SOURCE
+BEACON_FALCON_SOURCETYPE BEACON_FALCON_INSECURE_SKIP_VERIFY BEACON_FALCON_CA_FILE'
 
 # beacon_defaults_trusted FILE succeeds when FILE is owned by root and not group- or world-writable.
 beacon_defaults_trusted() {
-  # Owner uid and permission bits, from GNU stat (every Linux userland Beacon packages for) or
-  # BusyBox, which accepts the same format.
-  _beacon_meta="$(stat -c '%u %a' "$1" 2>/dev/null)" || return 1
+  # Owner uid and permission bits. GNU stat is present on the Linux userlands Beacon packages for;
+  # BSD stat keeps the parser and its packaging tests usable from a macOS administration host.
+  _beacon_meta="$(stat -c '%u %a' "$1" 2>/dev/null || stat -f '%u %Lp' "$1" 2>/dev/null)" || return 1
   # BEACON_DEFAULTS_OWNER lets the packaging tests run as an ordinary account.
   [ "${_beacon_meta%% *}" = "${BEACON_DEFAULTS_OWNER:-0}" ] || return 1
   # The last two octal digits are group and other: neither may include write (2, 3, 6, 7).
