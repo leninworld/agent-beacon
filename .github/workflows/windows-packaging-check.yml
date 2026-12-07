@@ -1,0 +1,29 @@
+name: Fork check - Windows packaging scripts
+
+on:
+  push:
+    branches:
+      - validation/**
+
+permissions:
+  contents: read
+
+jobs:
+  windows-packaging:
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [pwsh, powershell]
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate the packaging scripts
+        run: ${{ matrix.shell }} -NoProfile -File packaging/windows/test-endpoint-scripts.ps1
+  linux-packaging:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh packaging/linux/test-endpoint-scripts.sh
