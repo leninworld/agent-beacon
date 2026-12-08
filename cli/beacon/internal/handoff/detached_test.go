@@ -31,6 +31,11 @@ func detachedTestOptions(goos string, available ...string) DetachedOptions {
 	}
 }
 
+func absoluteBeaconExecutable(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "beacon")
+}
+
 func TestResolveTerminalLauncherAcrossPlatforms(t *testing.T) {
 	files := detachedFiles{
 		id:         "0123456789abcdef01234567",
@@ -199,7 +204,7 @@ func TestLaunchDetachedWaitsForTheTargetStartupStatus(t *testing.T) {
 		Dir:        dir,
 	}, DetachedOptions{
 		Mode:             LaunchModeNewTerminal,
-		BeaconExecutable: "/opt/beacon/bin/beacon",
+		BeaconExecutable: absoluteBeaconExecutable(t),
 		SpecDir:          dir,
 		GOOS:             "linux",
 		Getenv: func(name string) string {
@@ -247,7 +252,7 @@ func TestLaunchDetachedReportsAnUnconfirmedTerminal(t *testing.T) {
 	now := time.Now()
 	_, err := LaunchDetached(Plan{Executable: "/bin/codex", Dir: dir}, DetachedOptions{
 		Mode:             LaunchModeNewTerminal,
-		BeaconExecutable: "/opt/beacon/bin/beacon",
+		BeaconExecutable: absoluteBeaconExecutable(t),
 		SpecDir:          dir,
 		GOOS:             "darwin",
 		LookPath:         func(string) (string, error) { return "/usr/bin/open", nil },
@@ -433,7 +438,7 @@ func TestLaunchDetachedReportsLauncherStartFailure(t *testing.T) {
 	dir := t.TempDir()
 	_, err := LaunchDetached(Plan{Executable: "/bin/codex", Dir: dir}, DetachedOptions{
 		Mode:             LaunchModeNewTerminal,
-		BeaconExecutable: "/opt/beacon/bin/beacon",
+		BeaconExecutable: absoluteBeaconExecutable(t),
 		SpecDir:          dir,
 		GOOS:             "darwin",
 		LookPath:         func(string) (string, error) { return "/usr/bin/open", nil },
@@ -449,7 +454,7 @@ func TestLaunchDetachedReportsALaunchTheTerminalAlreadyTook(t *testing.T) {
 	now := time.Now()
 	_, err := LaunchDetached(Plan{Executable: "/bin/codex", Dir: dir}, DetachedOptions{
 		Mode:             LaunchModeTmux,
-		BeaconExecutable: "/opt/beacon/bin/beacon",
+		BeaconExecutable: absoluteBeaconExecutable(t),
 		SpecDir:          dir,
 		GOOS:             "linux",
 		LookPath:         func(string) (string, error) { return "/usr/bin/tmux", nil },
@@ -499,6 +504,105 @@ func TestRunLaunchSpecStartsNothingAfterACancel(t *testing.T) {
 		if <-cancelled && statErr == nil {
 			t.Fatalf("attempt %d: the caller cancelled but the terminal still tried to start the runtime", i)
 		}
+	}
+}
+
+func TestCancelLaunchSpecReturnsFalseWhenClaimWonAfterRenameError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "launch.json")
+	claimed := path + ".claimed"
+	if err := os.WriteFile(claimed, []byte("claimed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	originalRename := renameLaunchSpec
+	renameLaunchSpec = func(string, string) error { return errors.New("sharing violation") }
+	t.Cleanup(func() { renameLaunchSpec = originalRename })
+
+	if cancelLaunchSpec(path) {
+		t.Fatal("cancelLaunchSpec reported a cancellation after the terminal claimed the spec")
+	}
+}
+
+func TestCancelLaunchSpecRetriesTransientRenameError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "launch.json")
+	if err := os.WriteFile(path, []byte("spec"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	originalRename := renameLaunchSpec
+	attempts := 0
+	renameLaunchSpec = func(oldPath, newPath string) error {
+		attempts++
+		if attempts == 1 {
+			return errors.New("access denied")
+		}
+		return os.Rename(oldPath, newPath)
+	}
+	t.Cleanup(func() { renameLaunchSpec = originalRename })
+
+	if !cancelLaunchSpec(path) {
+		t.Fatal("cancelLaunchSpec did not report its successful retry")
+	}
+	if attempts != 2 {
+		t.Fatalf("rename attempts = %d, want 2", attempts)
+	}
+}
+
+func TestCancelLaunchSpecReturnsFalseAfterPersistentRenameError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "launch.json")
+	if err := os.WriteFile(path, []byte("spec"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	originalRename := renameLaunchSpec
+	attempts := 0
+	renameLaunchSpec = func(string, string) error {
+		attempts++
+		return errors.New("access denied")
+	}
+	t.Cleanup(func() { renameLaunchSpec = originalRename })
+
+	if cancelLaunchSpec(path) {
+		t.Fatal("cancelLaunchSpec reported a cancellation without renaming the spec")
+	}
+	if attempts != launchSpecRenameAttempts {
+		t.Fatalf("rename attempts = %d, want %d", attempts, launchSpecRenameAttempts)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("published spec was removed: %v", err)
+	}
+}
+
+func TestClaimLaunchSpecRetriesTransientRenameError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "launch.json")
+	if err := os.WriteFile(path, []byte("spec"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	originalRename := renameLaunchSpec
+	attempts := 0
+	renameLaunchSpec = func(oldPath, newPath string) error {
+		attempts++
+		if attempts == 1 {
+			return errors.New("sharing violation")
+		}
+		return os.Rename(oldPath, newPath)
+	}
+	t.Cleanup(func() { renameLaunchSpec = originalRename })
+
+	claimed, err := claimLaunchSpec(path)
+	if err != nil {
+		t.Fatalf("claimLaunchSpec: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("rename attempts = %d, want 2", attempts)
+	}
+	if _, err := os.Stat(claimed); err != nil {
+		t.Fatalf("claimed spec: %v", err)
 	}
 }
 

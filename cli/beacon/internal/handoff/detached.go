@@ -27,7 +27,12 @@ const (
 	// launchSpecLifetime is how long a launch specification stays valid. A caller waits seconds for
 	// its status, so a status file older than this has no caller left to read it.
 	launchSpecLifetime = 5 * time.Minute
+
+	launchSpecRenameAttempts = 4
+	launchSpecRenameDelay    = 25 * time.Millisecond
 )
+
+var renameLaunchSpec = os.Rename
 
 // DetachedOptions controls how LaunchDetached opens the terminal surface. The exported hooks keep
 // every platform path testable from any OS; callers normally set only Mode, BeaconExecutable and
@@ -631,7 +636,7 @@ func claimLaunchSpec(path string) (string, error) {
 		return "", errors.New("handoff launch spec path must be absolute")
 	}
 	claimed := path + ".claimed"
-	if err := os.Rename(path, claimed); err != nil {
+	if err := renamePublishedLaunchSpec(path, claimed, path+".cancelled"); err != nil {
 		if os.IsNotExist(err) {
 			return "", errors.New("handoff launch spec is gone: the launch was cancelled or has already run")
 		}
@@ -645,16 +650,31 @@ func claimLaunchSpec(path string) (string, error) {
 // remove is not enough: on macOS, an unlink racing the claim can succeed although the claim did.
 func cancelLaunchSpec(path string) bool {
 	withdrawn := path + ".cancelled"
-	err := os.Rename(path, withdrawn)
-	if os.IsNotExist(err) {
+	if err := renamePublishedLaunchSpec(path, withdrawn, path+".claimed"); err != nil {
 		return false
-	}
-	if err != nil {
-		_ = os.Remove(path)
-		return true
 	}
 	_ = os.Remove(withdrawn)
 	return true
+}
+
+func renamePublishedLaunchSpec(path, renamed, competing string) error {
+	var err error
+	for attempt := 0; attempt < launchSpecRenameAttempts; attempt++ {
+		err = renameLaunchSpec(path, renamed)
+		if err == nil || os.IsNotExist(err) {
+			return err
+		}
+		if _, statErr := os.Stat(competing); statErr == nil {
+			return os.ErrNotExist
+		}
+		if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
+			return os.ErrNotExist
+		}
+		if attempt+1 < launchSpecRenameAttempts {
+			time.Sleep(launchSpecRenameDelay)
+		}
+	}
+	return err
 }
 
 func readLaunchSpec(path string) (launchSpec, error) {
