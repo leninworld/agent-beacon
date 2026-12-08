@@ -1,0 +1,34 @@
+name: Fork check - Windows handoff tests
+
+on:
+  push:
+    branches:
+      - validation/**
+
+permissions:
+  contents: read
+
+jobs:
+  windows-handoff:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cli/beacon/go.mod
+          cache: false
+      - name: Build platform-matched hooks binary
+        working-directory: cli/beacon-hooks
+        run: |
+          go build -ldflags "-s -w" -o beacon-hooks.exe .
+          Copy-Item beacon-hooks.exe ..\beacon\internal\embedded\hooks.bin -Force
+      - name: Handoff tests on Windows (3 runs)
+        working-directory: cli/beacon
+        run: |
+          go vet ./internal/handoff/
+          go test -count=3 ./internal/handoff/
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
